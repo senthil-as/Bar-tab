@@ -851,6 +851,15 @@
         <button class="btn primary" id="saveSettings">Save</button>
       </div>
 
+      <h2>Demo</h2>
+      <div class="card small">
+        ${demoCount() ? `
+          <p>🎬 <strong>${demoCount()} demo entries</strong> loaded. Tonight is left empty so you can log live.</p>
+          <button class="btn" id="clearDemo">Clear demo data</button>` : `
+          <p class="muted">Fill Recap and Trends with ~6 weeks of sample nights out, for showing the app to someone. Your own entries aren't touched, and you can clear the samples later.</p>
+          <button class="btn" id="loadDemo">🎬 Load demo data</button>`}
+      </div>
+
       <h2>Backup</h2>
       <div class="card small">
         <p class="muted">Everything is stored only on this phone. Export a backup now and then, and before deleting the app.</p>
@@ -887,6 +896,10 @@
       };
       save(); toast('Saved ✓'); viewSettings();
     };
+    document.getElementById('loadDemo')?.addEventListener('click', () => { loadDemo(); viewSettings(); });
+    document.getElementById('clearDemo')?.addEventListener('click', () => {
+      if (confirm('Remove all demo entries? Your own entries stay.')) { clearDemo(); viewSettings(); }
+    });
     document.getElementById('exportData').onclick = exportBackup;
     const fileInput = document.getElementById('importFile');
     document.getElementById('importData').onclick = () => fileInput.click();
@@ -903,7 +916,8 @@
   }
 
   async function exportBackup() {
-    const text = JSON.stringify({ app: 'bar-tab', exportedAt: new Date().toISOString(), ...state }, null, 2);
+    const text = JSON.stringify({ app: 'bar-tab', exportedAt: new Date().toISOString(), ...state,
+      entries: state.entries.filter(e => !e.demo), demoAdded: undefined }, null, 2);
     const name = `bar-tab-backup-${nightKey(Date.now() + NIGHT_CUTOFF_HOURS * 3600e3)}.json`;
     const file = new File([text], name, { type: 'application/json' });
     try {
@@ -935,6 +949,63 @@
     save(); applyTheme();
     toast(`✓ Imported ${fresh.length} entr${fresh.length === 1 ? 'y' : 'ies'}`);
     viewSettings();
+  }
+
+  // ---------- demo data (for showing the app off) ----------
+  const DEMO_BARS = ['The Crown', 'Hops & Co', 'Velvet Room', 'The Anchor'];
+  const DEMO_FRIENDS = ['Sam', 'Priya', 'Jordan', 'Alex'];
+  const DEMO_PRICES = { beer: 8, wine: 10, cocktail: 14, shot: 6, mixer: 9, cider: 7, bubbly: 12, soft: 4 };
+  const demoCount = () => state.entries.filter(e => e.demo).length;
+
+  function loadDemo() {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+    const pick = arr => arr[Math.floor(rnd() * arr.length)];
+    const mineMix = ['beer', 'beer', 'beer', 'wine', 'cocktail', 'cocktail', 'shot', 'mixer', 'cider', 'soft'];
+    const today = keyDate(nightKey(Date.now()));
+    const added = [];
+    for (let d = 1; d <= 42; d++) {
+      const day = new Date(today); day.setDate(day.getDate() - d);
+      const dow = day.getDay(); // 5 Fri, 6 Sat, 4 Thu
+      const chance = dow === 5 || dow === 6 ? 0.75 : dow === 4 ? 0.3 : 0.07;
+      if (d !== 1 && rnd() > chance) continue; // always include last night so Recap has a "good morning"
+      const bar = pick(DEMO_BARS);
+      let t = new Date(day); t.setHours(19 + Math.floor(rnd() * 3), Math.floor(rnd() * 60), 0, 0);
+      let ts = t.getTime();
+      const step = () => { ts += (22 + rnd() * 30) * 60e3; return ts; };
+      const price = id => DEMO_PRICES[id] + (bar === 'Velvet Room' ? 3 : 0) + (rnd() < 0.3 ? 1 : 0);
+      const mine = 2 + Math.floor(rnd() * 4) + (rnd() < 0.2 ? 2 : 0);
+      for (let i = 0; i < mine; i++) {
+        const drink = pick(mineMix);
+        added.push({ id: `demo-${d}-${i}`, demo: true, ts: step(), type: 'drink', drink, forWhom: 'me', cost: price(drink), merchant: bar });
+        if (i % 2 === 1 && rnd() < 0.7) added.push({ id: `demo-${d}-w${i}`, demo: true, ts: ts + 5 * 60e3, type: 'water' });
+        if (rnd() < 0.3) {
+          const drink2 = pick(mineMix.slice(0, 7));
+          added.push({ id: `demo-${d}-f${i}`, demo: true, ts, type: 'drink', drink: drink2, forWhom: 'friend', friend: pick(DEMO_FRIENDS), cost: price(drink2), merchant: bar });
+        }
+      }
+    }
+    const have = new Set(state.entries.map(e => e.id));
+    state.entries.push(...added.filter(e => !have.has(e.id)));
+    state.demoAdded = {
+      bars: DEMO_BARS.filter(b => !state.bars.some(x => same(x.name, b))),
+      friends: DEMO_FRIENDS.filter(f => !state.friends.some(x => same(x.name, f))),
+    };
+    for (const b of [...DEMO_BARS].reverse()) if (state.demoAdded.bars.includes(b)) state.bars.push({ name: b, last: Date.now() - 864e5 });
+    for (const f of DEMO_FRIENDS) if (state.demoAdded.friends.includes(f)) state.friends.push({ name: f, last: Date.now() - 864e5 });
+    save();
+    toast(`✓ Loaded ${added.length} demo entries`);
+  }
+
+  function clearDemo() {
+    state.entries = state.entries.filter(e => !e.demo);
+    const used = (field, name) => state.entries.some(e => same(e[field], name));
+    const add = state.demoAdded || { bars: [], friends: [] };
+    state.bars = state.bars.filter(b => !(add.bars.includes(b.name) && !used('merchant', b.name)));
+    state.friends = state.friends.filter(f => !(add.friends.includes(f.name) && !used('friend', f.name)));
+    delete state.demoAdded;
+    save();
+    toast('Demo data cleared');
   }
 
   // ---------- router ----------
